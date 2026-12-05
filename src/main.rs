@@ -403,7 +403,7 @@ fn reconcile(
     root: &Path,
     watcher: &mut Watcher,
     files: &mut FileIndex,
-) -> Result<()> {
+) -> Result<Duration> {
     println!("Starting recursive reconciliation...");
     let start = Instant::now();
     let mut valid_watches = HashSet::new();
@@ -413,14 +413,14 @@ fn reconcile(
     scan_tree(root, watcher, &mut valid_watches, files)?;
     watcher.remove_stale_watches(&valid_watches);
 
+    let duration = start.elapsed();
     println!(
         "Reconciliation completed: {} files, {} directories, {:?}",
         files.len(),
         valid_watches.len(),
-        start.elapsed()
+        duration
     );
-
-    Ok(())
+    Ok(duration)
 }
 
 // --------------------------------------------------
@@ -431,6 +431,7 @@ fn write_metric(
     prom_file: &Path,
     directory: &Path,
     files: &FileIndex,
+    last_scan_duration: Duration,
 ) -> Result<()> {
     let directory = directory.to_string_lossy();
     let escaped = directory
@@ -464,7 +465,10 @@ fn write_metric(
          oldest_file_age_seconds{{directory=\"{}\"}} {:.3}\n\
          # HELP file_counter_last_run_timestamp_seconds Unix timestamp of the last successful metric publication.\n\
          # TYPE file_counter_last_run_timestamp_seconds gauge\n\
-         file_counter_last_run_timestamp_seconds{{directory=\"{}\"}} {:.3}\n",
+         file_counter_last_run_timestamp_seconds{{directory=\"{}\"}} {:.3}\n\
+         # HELP file_counter_last_scan_duration_seconds Duration of the most recent full directory scan/reconciliation.\n\
+         # TYPE file_counter_last_scan_duration_seconds gauge\n\
+         file_counter_last_scan_duration_seconds{{directory=\"{}\"}} {:.6}\n",
         escaped,
         files.len(),
         escaped,
@@ -473,6 +477,8 @@ fn write_metric(
         oldest_age,
         escaped,
         now_ns as f64 / 1_000_000_000.0,
+        escaped,
+        last_scan_duration.as_secs_f64(),
     );
 
     let temp_file = prom_file.with_extension(format!("{}.tmp", std::process::id()));
@@ -659,6 +665,7 @@ fn run(
     args: &Args,
     watcher: &mut Watcher,
     mut files: FileIndex,
+    mut last_scan_duration: Duration,
 ) -> Result<()> {
     let mut buffer = vec![0u8; BUFFER_SIZE];
     let publish_interval = Duration::from_millis(args.interval_ms);
@@ -694,7 +701,7 @@ fn run(
                     process_events(watcher, &mut buffer, &mut files)?;
 
                 if needs_reconcile {
-                    reconcile(&args.directory, watcher, &mut files)?;
+                    last_scan_duration = reconcile(&args.directory, watcher, &mut files)?;
                     next_reconcile = Instant::now() + reconcile_interval;
                 }
             }
@@ -707,12 +714,17 @@ fn run(
         let now = Instant::now();
 
         if now >= next_reconcile {
-            reconcile(&args.directory, watcher, &mut files)?;
+            last_scan_duration = reconcile(&args.directory, watcher, &mut files)?;
             next_reconcile = Instant::now() + reconcile_interval;
         }
 
         if now >= next_publish {
-            write_metric(&args.prom_file, &args.directory, &files)?;
+            write_metric(
+                &args.prom_file,
+                &args.directory,
+                &files,
+                last_scan_duration,
+            )?;
             println!(
                 "Current file count: {}, oldest file age: {:.3}s",
                 files.len(),
@@ -791,11 +803,12 @@ fn main() -> Result<()> {
         &mut files,
     )?;
 
+    let initial_scan_duration = start.elapsed();
     println!(
         "Initial scan completed: {} files, {} directories, {:?}",
         files.len(),
         valid_watches.len(),
-        start.elapsed()
+        initial_scan_duration
     );
 
     // Publish initial metric.
@@ -803,6 +816,7 @@ fn main() -> Result<()> {
         &args.prom_file,
         &args.directory,
         &files,
+        initial_scan_duration,
     )?;
 
     // Notify systemd that initialization is complete.
@@ -811,7 +825,7 @@ fn main() -> Result<()> {
     println!("File counter is ready.");
 
     // Single-threaded event loop.
-    run(&args, &mut watcher, files)?;
+    run(&args, &mut watcher, files, initial_scan_duration)?;
 
     Ok(())
 }
