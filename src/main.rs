@@ -461,13 +461,18 @@ fn write_metric(
          oldest_file_timestamp_seconds{{directory=\"{}\"}} {:.9}\n\
          # HELP oldest_file_age_seconds Age in seconds of the oldest regular file.\n\
          # TYPE oldest_file_age_seconds gauge\n\
-         oldest_file_age_seconds{{directory=\"{}\"}} {:.3}\n",
+         oldest_file_age_seconds{{directory=\"{}\"}} {:.3}\n\
+         # HELP file_counter_last_run_timestamp_seconds Unix timestamp of the last successful metric publication.\n\
+         # TYPE file_counter_last_run_timestamp_seconds gauge\n\
+         file_counter_last_run_timestamp_seconds{{directory=\"{}\"}} {:.3}\n",
         escaped,
         files.len(),
         escaped,
         oldest_timestamp,
         escaped,
         oldest_age,
+        escaped,
+        now_ns as f64 / 1_000_000_000.0,
     );
 
     let temp_file = prom_file.with_extension(format!("{}.tmp", std::process::id()));
